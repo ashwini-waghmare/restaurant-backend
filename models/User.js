@@ -17,6 +17,21 @@ const userSchema = new mongoose.Schema({
     password: {
         type: String,
         required: true,
+    },
+
+    resetOTP: {
+       type: String,
+       default: null
+    },
+
+    resetOTPExpiry: {
+        type: Date,
+        default: null
+    },
+
+    resetVerified: {
+        type: Boolean,
+        default: false
     }
 },{timestamps: true});
 
