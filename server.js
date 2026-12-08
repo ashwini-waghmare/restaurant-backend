@@ -29,6 +29,7 @@ app.get("/", (req, res) => {
     res.send("welcome to Restauran backend");
 });
 
+
 app.post("/api/signup", async (req, res) => {
     try {
         const { name, email, password } = req.body;
@@ -39,38 +40,128 @@ app.post("/api/signup", async (req, res) => {
             });
         }
 
-        const exitingUser = await User.findOne({
-            email: email.trim().toLowerCase()
+        const normalizedEmail = email.trim().toLowerCase();
+
+        let existingUser = await User.findOne({
+            email: normalizedEmail
         });
 
-        if (exitingUser) {
+        if (existingUser && existingUser.emailVerified) {
             return res.status(400).json({
                 message: "Email already exists"
             });
         }
 
+        const otp = crypto.randomInt(100000, 1000000).toString();
+
+        const hashedOTP = crypto
+            .createHash("sha256")
+            .update(otp)
+            .digest("hex");
+
         const hashedPassword = await bcrypt.hash(password, 10);
 
-        const newUser = new User({
-            name,
-            email: email.trim().toLowerCase(),
-            password: hashedPassword
+        if (existingUser) {
+            existingUser.name = name;
+            existingUser.password = hashedPassword;
+            existingUser.emailVerified = false;
+            existingUser.signupOTP = hashedOTP;
+            existingUser.signupOTPExpiry = new Date(Date.now() + 5 * 60 * 1000);
+        } else {
+            existingUser = new User({
+                name,
+                email: normalizedEmail,
+                password: hashedPassword,
+                emailVerified: false,
+                signupOTP: hashedOTP,
+                signupOTPExpiry: new Date(Date.now() + 5 * 60 * 1000)
+            });
+        }
+
+        await existingUser.save();
+
+        await transporter.sendMail({
+            from: process.env.EMAIL_USER,
+            to: normalizedEmail,
+            subject: "Royal Bites - Email Verification",
+            text: `Your Royal Bites verification OTP is ${otp}. It is valid for 5 minutes.`
         });
 
-        await newUser.save();
-
-        res.status(201).json({
-            message: "Signup successful"
+        res.status(200).json({
+            message: "Verification OTP sent successfully"
         });
 
     } catch (error) {
-        console.error("signup error", error);
+        console.error("Signup error:", error);
 
         res.status(500).json({
-            message: "Internal server error"
+            message: "Could not send verification OTP"
         });
     }
-})
+});
+
+app.post("/api/verify-signup-otp", async (req, res) => {
+    try {
+        const { email, otp } = req.body;
+
+        if (!email || !otp) {
+            return res.status(400).json({
+                message: "Email and OTP are required"
+            });
+        }
+
+        const normalizedEmail = email.trim().toLowerCase();
+
+        const existingUser = await User.findOne({
+            email: normalizedEmail
+        });
+
+        if (!existingUser) {
+            return res.status(404).json({
+                message: "User not found"
+            });
+        }
+
+        if (existingUser.emailVerified) {
+            return res.status(400).json({
+                message: "Email is already verified"
+            });
+        }
+
+        const hashedOTP = crypto
+            .createHash("sha256")
+            .update(otp)
+            .digest("hex");
+
+        if (
+            existingUser.signupOTP !== hashedOTP ||
+            existingUser.signupOTPExpiry < new Date()
+        ) {
+            return res.status(400).json({
+                message: "Invalid or expired OTP"
+            });
+        }
+
+        existingUser.emailVerified = true;
+        existingUser.signupOTP = null;
+        existingUser.signupOTPExpiry = null;
+
+        await existingUser.save();
+
+        return res.status(200).json({
+            message: "Email verified successfully"
+        });
+
+    } catch (error) {
+        console.error("OTP verification error:", error);
+
+        return res.status(500).json({
+            message: "OTP verification failed"
+        });
+    }
+});
+
+
 
 app.post("/api/login", async (req, res) => {
     try {
@@ -90,6 +181,12 @@ app.post("/api/login", async (req, res) => {
             return res.status(401).json({
                 message: "Invalid Username or password"
             })
+        }
+
+        if (!existingUser.emailVerified){
+            return res.status(403)({
+                message: "Please verify email before Login"
+            });
         }
 
         const isPasswordMatch = await bcrypt.compare(
